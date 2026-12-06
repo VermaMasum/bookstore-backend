@@ -1,5 +1,6 @@
 const router = require('express').Router()
 const prisma = require('../lib/prisma')
+const { effectivePct } = require('../lib/orderTotals')
 
 function fmtNum(n, len) {
   return String(n).padStart(len, '0')
@@ -22,11 +23,14 @@ function calcItem(unitPrice, qty, discountPct) {
 // Body: { orderType, orderId, discountPct?, gstRate?, supplyType? }
 router.post('/generate', async (req, res, next) => {
   try {
-    const { orderType, orderId, discountPct = 0, gstRate = 0, supplyType = 'INTRA', buyerAddressOverride } = req.body
+    const { orderType, orderId, discountPct, gstRate, supplyType = 'INTRA', buyerAddressOverride } = req.body
     if (!orderType || !orderId) return res.status(400).json({ message: 'orderType and orderId are required' })
     const oid = parseInt(orderId)
-    const disc = parseFloat(discountPct || 0)
-    const gst = parseFloat(gstRate || 0)
+    // If the caller does not send a discount, use the order's own discount (converted to a %)
+    const useOrderDiscount = discountPct === undefined || discountPct === null || discountPct === ''
+    let disc = parseFloat(discountPct || 0)
+    // GST is read from each book automatically; a number in the request overrides all items
+    const gstOverride = (gstRate === undefined || gstRate === null || gstRate === '') ? null : parseFloat(gstRate)
 
     const exists = orderType === 'B2B'
       ? await prisma.invoice.findUnique({ where: { vendorOrderId: oid } })
@@ -51,17 +55,21 @@ router.post('/generate', async (req, res, next) => {
         },
       })
       if (!order) return res.status(404).json({ message: 'Vendor order not found' })
+      if (useOrderDiscount) disc = effectivePct(order.items.reduce((s, i) => s + parseFloat(i.unitPrice) * i.quantity, 0), order.discountType, order.discountValue)
 
-      let subtotal = 0, discountTotal = 0
+      let subtotal = 0, discountTotal = 0, taxAcc = 0
       const itemRows = order.items.map(i => {
         const { gross, disc: d, net } = calcItem(i.unitPrice, i.quantity, disc)
         subtotal += gross; discountTotal += d
+        const rate = gstOverride !== null ? gstOverride : (i.book.gstRate || 0)
+        taxAcc += net * rate / 100
         return {
           bookTitle: i.book.title,
           bookClass: i.book.level || '',
           publisher: i.book.publisher?.name || '',
           isbn: i.book.isbn || '',
-          hsnCode: '4901',
+          hsnCode: i.book.hsnCode || '4901',
+          gstRate: rate,
           qty: i.quantity,
           unitPrice: parseFloat(i.unitPrice),
           discountPct: disc,
@@ -70,7 +78,8 @@ router.post('/generate', async (req, res, next) => {
       })
 
       const taxableAmount = subtotal - discountTotal
-      const taxAmount = Math.round(taxableAmount * gst / 100 * 100) / 100
+      const taxAmount = Math.round(taxAcc * 100) / 100
+      const gst = Math.max(0, ...itemRows.map(r => r.gstRate))
 
       invoice = await prisma.invoice.create({
         data: {
@@ -101,17 +110,21 @@ router.post('/generate', async (req, res, next) => {
         },
       })
       if (!order) return res.status(404).json({ message: 'School order not found' })
+      if (useOrderDiscount) disc = effectivePct(order.items.reduce((s, i) => s + parseFloat(i.unitPrice) * i.qtyOrdered, 0), order.discountType, order.discountValue)
 
-      let subtotal = 0, discountTotal = 0
+      let subtotal = 0, discountTotal = 0, taxAcc = 0
       const itemRows = order.items.map(i => {
         const { gross, disc: d, net } = calcItem(i.unitPrice, i.qtyOrdered, disc)
         subtotal += gross; discountTotal += d
+        const rate = gstOverride !== null ? gstOverride : (i.book.gstRate || 0)
+        taxAcc += net * rate / 100
         return {
           bookTitle: i.book.title,
           bookClass: i.book.level || '',
           publisher: i.book.publisher?.name || '',
           isbn: i.book.isbn || '',
-          hsnCode: '4901',
+          hsnCode: i.book.hsnCode || '4901',
+          gstRate: rate,
           qty: i.qtyOrdered,
           unitPrice: parseFloat(i.unitPrice),
           discountPct: disc,
@@ -120,7 +133,8 @@ router.post('/generate', async (req, res, next) => {
       })
 
       const taxableAmount = subtotal - discountTotal
-      const taxAmount = Math.round(taxableAmount * gst / 100 * 100) / 100
+      const taxAmount = Math.round(taxAcc * 100) / 100
+      const gst = Math.max(0, ...itemRows.map(r => r.gstRate))
 
       invoice = await prisma.invoice.create({
         data: {

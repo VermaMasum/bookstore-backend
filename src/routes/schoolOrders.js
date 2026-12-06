@@ -1,5 +1,7 @@
 const router = require("express").Router();
 const prisma = require("../lib/prisma");
+const { deductCompanyStock } = require("../lib/companyStock");
+const { normalizeDiscount, validateDiscount } = require("../lib/orderTotals");
 
 // GET /api/school-orders
 router.get("/", async (req, res, next) => {
@@ -8,6 +10,7 @@ router.get("/", async (req, res, next) => {
       include: {
         school: true,
         bookSet: true,
+        sellingCompany: true,
         items: { include: { book: true } },
         payments: true,
         invoice: true,
@@ -45,7 +48,7 @@ router.get("/:id", async (req, res, next) => {
 // POST /api/school-orders — create from multiple sets or manual items
 router.post("/", async (req, res, next) => {
   try {
-    const { schoolId, sets, notes, items } = req.body;
+    const { schoolId, sets, notes, items, sellingCompanyId, discountType, discountValue } = req.body;
     let orderItems = items;
 
     if (sets && sets.length > 0) {
@@ -75,9 +78,17 @@ router.post("/", async (req, res, next) => {
       orderItems = Object.values(itemMap);
     }
 
+    const subtotal = orderItems.reduce((s, i) => s + parseFloat(i.unitPrice) * parseInt(i.qtyOrdered), 0);
+    const discErr = validateDiscount(discountType, discountValue, subtotal);
+    if (discErr) return res.status(400).json({ success: false, message: discErr });
+    const disc = normalizeDiscount(discountType, discountValue);
+
     const order = await prisma.schoolOrder.create({
       data: {
         schoolId: parseInt(schoolId),
+        discountType: disc.type,
+        discountValue: disc.value,
+        sellingCompanyId: sellingCompanyId ? parseInt(sellingCompanyId) : null,
         setId: null,
         notes,
         items: {
@@ -117,8 +128,26 @@ router.put("/:id/deliver", async (req, res, next) => {
         .status(404)
         .json({ success: false, message: "Order not found" });
 
+    if (order.status === "CANCELLED")
+      return res
+        .status(400)
+        .json({ success: false, message: "Cannot deliver a cancelled order" });
+
     const updates = [];
     const inventoryDeductions = [];
+
+    // Never allow delivering more than what is still pending (also blocks double-submits)
+    for (const d of deliveries) {
+      const item = order.items.find((i) => i.id === parseInt(d.itemId));
+      if (!item) continue;
+      const qty = parseInt(d.qtyDelivered);
+      const remaining = item.qtyOrdered - item.qtyDelivered;
+      if (!(qty > 0) || qty > remaining)
+        return res.status(400).json({
+          success: false,
+          message: `Cannot deliver ${qty} — only ${remaining} left to deliver for this item. Refresh the page.`,
+        });
+    }
 
     for (const d of deliveries) {
       const item = order.items.find((i) => i.id === parseInt(d.itemId));
@@ -126,19 +155,14 @@ router.put("/:id/deliver", async (req, res, next) => {
       const newDelivered = item.qtyDelivered + parseInt(d.qtyDelivered);
       const additionalQty = parseInt(d.qtyDelivered);
 
-      updates.push(
-        prisma.schoolOrderItem.update({
+      updates.push((tx) =>
+        tx.schoolOrderItem.update({
           where: { id: item.id },
           data: { qtyDelivered: newDelivered },
         }),
       );
 
-      inventoryDeductions.push(
-        prisma.inventory.update({
-          where: { bookId: item.bookId },
-          data: { quantity: { decrement: additionalQty } },
-        }),
-      );
+      inventoryDeductions.push({ bookId: item.bookId, qty: additionalQty });
     }
 
     // Determine new order status
@@ -157,14 +181,18 @@ router.put("/:id/deliver", async (req, res, next) => {
         ? "PARTIAL"
         : "PENDING";
 
-    await prisma.$transaction([
-      ...updates,
-      ...inventoryDeductions,
-      prisma.schoolOrder.update({
-        where: { id: orderId },
-        data: { status: newStatus },
-      }),
-    ]);
+    await prisma.$transaction(async (tx) => {
+      for (const u of updates) await u(tx);
+      for (const d of inventoryDeductions) {
+        await tx.inventory.update({
+          where: { bookId: d.bookId },
+          data: { quantity: { decrement: d.qty } },
+        });
+        // also take it from the selling company's own stock, if one was chosen
+        await deductCompanyStock(tx, order.sellingCompanyId, d.bookId, d.qty);
+      }
+      await tx.schoolOrder.update({ where: { id: orderId }, data: { status: newStatus } });
+    });
 
     res.json({ success: true, message: "Delivery updated", status: newStatus });
   } catch (err) {
@@ -175,10 +203,16 @@ router.put("/:id/deliver", async (req, res, next) => {
 // PUT /api/school-orders/:id/cancel
 router.put("/:id/cancel", async (req, res, next) => {
   try {
-    const order = await prisma.schoolOrder.update({
-      where: { id: parseInt(req.params.id) },
+    const id = parseInt(req.params.id);
+    const done = await prisma.schoolOrder.updateMany({
+      where: { id, status: "PENDING" },
       data: { status: "CANCELLED" },
     });
+    if (done.count === 0)
+      return res
+        .status(400)
+        .json({ success: false, message: "Only pending orders can be cancelled" });
+    const order = await prisma.schoolOrder.findUnique({ where: { id } });
     res.json({ success: true, data: order });
   } catch (err) {
     next(err);

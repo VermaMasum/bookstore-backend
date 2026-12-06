@@ -3,7 +3,7 @@ const prisma = require('../lib/prisma');
 
 router.get('/', async (req, res, next) => {
   try {
-    const publishers = await prisma.publisher.findMany({ orderBy: { name: 'asc' } });
+    const publishers = await prisma.publisher.findMany({ orderBy: { createdAt: 'desc' } });
     res.json({ success: true, data: publishers });
   } catch (err) {
     next(err);

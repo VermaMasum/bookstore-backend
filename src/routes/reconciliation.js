@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const prisma = require('../lib/prisma');
+const { netTotal, effectivePct } = require('../lib/orderTotals');
 
 // GET /api/reconciliation
 router.get('/', async (req, res, next) => {
@@ -35,7 +36,7 @@ router.get('/summary', async (req, res, next) => {
       include: { items: true },
     });
     const salesB2B = vendorOrders.reduce(
-      (sum, o) => sum + o.items.reduce((s, i) => s + parseFloat(i.unitPrice) * i.quantity, 0),
+      (sum, o) => sum + netTotal(o.items.reduce((s, i) => s + parseFloat(i.unitPrice) * i.quantity, 0), o.discountType, o.discountValue),
       0
     );
 
@@ -47,10 +48,12 @@ router.get('/summary', async (req, res, next) => {
       },
       include: { items: true },
     });
-    const salesB2C = schoolOrders.reduce(
-      (sum, o) => sum + o.items.reduce((s, i) => s + parseFloat(i.unitPrice) * i.qtyDelivered, 0),
-      0
-    );
+    const salesB2C = schoolOrders.reduce((sum, o) => {
+      const delivered = o.items.reduce((s, i) => s + parseFloat(i.unitPrice) * i.qtyDelivered, 0);
+      const ordered = o.items.reduce((s, i) => s + parseFloat(i.unitPrice) * i.qtyOrdered, 0);
+      // apply the order's discount in the same proportion to what has been delivered
+      return sum + delivered * (1 - effectivePct(ordered, o.discountType, o.discountValue) / 100);
+    }, 0);
 
     // Purchases today
     const purchaseOrders = await prisma.purchaseOrder.findMany({
@@ -61,7 +64,7 @@ router.get('/summary', async (req, res, next) => {
       include: { items: true },
     });
     const purchasesTotal = purchaseOrders.reduce(
-      (sum, o) => sum + o.items.reduce((s, i) => s + parseFloat(i.unitCost) * i.quantity, 0),
+      (sum, o) => sum + netTotal(o.items.reduce((s, i) => s + parseFloat(i.unitCost) * i.quantity, 0), o.discountType, o.discountValue),
       0
     );
 

@@ -38,8 +38,11 @@ model Company {
   creditLimit    Decimal?        @db.Decimal(10, 2)
   createdAt      DateTime        @default(now())
   purchaseOrders PurchaseOrder[]
-  vendorOrders   VendorOrder[]
+  vendorOrders   VendorOrder[]   @relation("VendorOrderBuyer")
   payments       Payment[]
+  stocks         CompanyStock[]
+  schoolSales    SchoolOrder[]   @relation("SchoolOrderSeller")
+  vendorSales    VendorOrder[]   @relation("VendorOrderSeller")
 }
 
 model School {
@@ -56,22 +59,25 @@ model School {
 }
 
 model Book {
-  id          Int                 @id @default(autoincrement())
-  title       String
-  isbn        String?             @unique
-  author      String?
-  publisherId Int
-  category    String?
-  board       String?
-  level       String?
-  costPrice   Decimal             @db.Decimal(10, 2)
-  createdAt   DateTime            @default(now())
-  publisher   Publisher           @relation(fields: [publisherId], references: [id])
-  setItems    BookSetItem[]
-  inventory   Inventory?
-  poItems     PurchaseOrderItem[]
-  schoolItems SchoolOrderItem[]
-  vendorItems VendorOrderItem[]
+  id            Int                 @id @default(autoincrement())
+  title         String
+  isbn          String?             @unique
+  author        String?
+  publisherId   Int
+  category      String?
+  board         String?
+  level         String?
+  costPrice     Decimal             @db.Decimal(10, 2)
+  gstRate       Float               @default(0)
+  hsnCode       String              @default("4901")
+  createdAt     DateTime            @default(now())
+  publisher     Publisher           @relation(fields: [publisherId], references: [id])
+  setItems      BookSetItem[]
+  inventory     Inventory?
+  companyStocks CompanyStock[]
+  poItems       PurchaseOrderItem[]
+  schoolItems   SchoolOrderItem[]
+  vendorItems   VendorOrderItem[]
 }
 
 model Inventory {
@@ -82,14 +88,30 @@ model Inventory {
   book        Book     @relation(fields: [bookId], references: [id])
 }
 
-model PurchaseOrder {
-  id        Int                 @id @default(autoincrement())
+// Per-company breakdown of stock. Inventory.quantity stays the grand total;
+// anything not assigned to a company here is shown as "Unassigned".
+model CompanyStock {
+  id        Int      @id @default(autoincrement())
   companyId Int
-  orderDate DateTime            @default(now())
-  status    PurchaseOrderStatus @default(PENDING)
-  notes     String?
-  company   Company             @relation(fields: [companyId], references: [id])
-  items     PurchaseOrderItem[]
+  bookId    Int
+  quantity  Int      @default(0)
+  updatedAt DateTime @updatedAt
+  company   Company  @relation(fields: [companyId], references: [id])
+  book      Book     @relation(fields: [bookId], references: [id])
+
+  @@unique([companyId, bookId])
+}
+
+model PurchaseOrder {
+  id            Int                 @id @default(autoincrement())
+  companyId     Int
+  orderDate     DateTime            @default(now())
+  status        PurchaseOrderStatus @default(PENDING)
+  notes         String?
+  discountType  String              @default("PERCENT")
+  discountValue Decimal             @default(0) @db.Decimal(10, 2)
+  company       Company             @relation(fields: [companyId], references: [id])
+  items         PurchaseOrderItem[]
 }
 
 model PurchaseOrderItem {
@@ -103,15 +125,19 @@ model PurchaseOrderItem {
 }
 
 model VendorOrder {
-  id        Int               @id @default(autoincrement())
-  companyId Int
-  orderDate DateTime          @default(now())
-  status    VendorOrderStatus @default(PENDING)
-  notes     String?
-  company   Company           @relation(fields: [companyId], references: [id])
-  items     VendorOrderItem[]
-  payments  Payment[]
-  invoice   Invoice?
+  id               Int               @id @default(autoincrement())
+  companyId        Int
+  sellingCompanyId Int?
+  orderDate        DateTime          @default(now())
+  status           VendorOrderStatus @default(PENDING)
+  notes            String?
+  discountType     String            @default("PERCENT")
+  discountValue    Decimal           @default(0) @db.Decimal(10, 2)
+  company          Company           @relation("VendorOrderBuyer", fields: [companyId], references: [id])
+  sellingCompany   Company?          @relation("VendorOrderSeller", fields: [sellingCompanyId], references: [id])
+  items            VendorOrderItem[]
+  payments         Payment[]
+  invoice          Invoice?
 }
 
 model VendorOrderItem {
@@ -149,20 +175,24 @@ model BookSetItem {
 }
 
 model SchoolOrder {
-  id            Int               @id @default(autoincrement())
-  schoolId      Int
-  setId         Int?
-  userId        Int?
-  orderDate     DateTime          @default(now())
-  status        SchoolOrderStatus @default(PENDING)
-  childName     String?
-  guardianName  String?
-  notes         String?
-  payments      Payment[]
-  school        School            @relation(fields: [schoolId], references: [id])
-  bookSet       BookSet?          @relation(fields: [setId], references: [id])
-  items         SchoolOrderItem[]
-  invoice       Invoice?
+  id               Int               @id @default(autoincrement())
+  schoolId         Int
+  sellingCompanyId Int?
+  sellingCompany   Company?          @relation("SchoolOrderSeller", fields: [sellingCompanyId], references: [id])
+  setId            Int?
+  userId           Int?
+  orderDate        DateTime          @default(now())
+  status           SchoolOrderStatus @default(PENDING)
+  childName        String?
+  guardianName     String?
+  notes            String?
+  discountType     String            @default("PERCENT")
+  discountValue    Decimal           @default(0) @db.Decimal(10, 2)
+  payments         Payment[]
+  school           School            @relation(fields: [schoolId], references: [id])
+  bookSet          BookSet?          @relation(fields: [setId], references: [id])
+  items            SchoolOrderItem[]
+  invoice          Invoice?
 }
 
 model SchoolOrderItem {
@@ -194,19 +224,19 @@ model Payment {
 }
 
 model ShopSettings {
-  id            Int     @id @default(autoincrement())
-  shopName      String  @default("My Bookstore")
-  address       String  @default("")
-  city          String  @default("")
-  state         String  @default("")
-  pincode       String  @default("")
-  gstin         String  @default("")
-  phone         String  @default("")
-  email         String  @default("")
-  bankName      String  @default("")
-  accountNo     String  @default("")
-  ifscCode      String  @default("")
-  lastInvoiceNo Int     @default(0)
+  id            Int    @id @default(autoincrement())
+  shopName      String @default("My Bookstore")
+  address       String @default("")
+  city          String @default("")
+  state         String @default("")
+  pincode       String @default("")
+  gstin         String @default("")
+  phone         String @default("")
+  email         String @default("")
+  bankName      String @default("")
+  accountNo     String @default("")
+  ifscCode      String @default("")
+  lastInvoiceNo Int    @default(0)
 }
 
 model DailyReconciliation {
@@ -222,27 +252,27 @@ model DailyReconciliation {
 }
 
 model Invoice {
-  id             Int           @id @default(autoincrement())
-  invoiceNumber  String        @unique
-  orderType      OrderType
-  vendorOrderId  Int?          @unique
-  schoolOrderId  Int?          @unique
-  buyerName      String
-  buyerAddress   String        @default("")
-  buyerGstin     String        @default("")
-  buyerPhone     String        @default("")
-  buyerEmail     String        @default("")
-  subtotal       Decimal       @db.Decimal(10, 2)
-  discountTotal  Decimal       @db.Decimal(10, 2)
-  gstRate        Float         @default(0)
-  supplyType     String        @default("INTRA")
-  taxAmount      Decimal       @db.Decimal(10, 2)
-  totalAmount    Decimal       @db.Decimal(10, 2)
-  notes          String?
-  createdAt      DateTime      @default(now())
-  vendorOrder    VendorOrder?  @relation(fields: [vendorOrderId], references: [id])
-  schoolOrder    SchoolOrder?  @relation(fields: [schoolOrderId], references: [id])
-  items          InvoiceItem[]
+  id            Int           @id @default(autoincrement())
+  invoiceNumber String        @unique
+  orderType     OrderType
+  vendorOrderId Int?          @unique
+  schoolOrderId Int?          @unique
+  buyerName     String
+  buyerAddress  String        @default("")
+  buyerGstin    String        @default("")
+  buyerPhone    String        @default("")
+  buyerEmail    String        @default("")
+  subtotal      Decimal       @db.Decimal(10, 2)
+  discountTotal Decimal       @db.Decimal(10, 2)
+  gstRate       Float         @default(0)
+  supplyType    String        @default("INTRA")
+  taxAmount     Decimal       @db.Decimal(10, 2)
+  totalAmount   Decimal       @db.Decimal(10, 2)
+  notes         String?
+  createdAt     DateTime      @default(now())
+  vendorOrder   VendorOrder?  @relation(fields: [vendorOrderId], references: [id])
+  schoolOrder   SchoolOrder?  @relation(fields: [schoolOrderId], references: [id])
+  items         InvoiceItem[]
 }
 
 model InvoiceItem {
@@ -253,6 +283,7 @@ model InvoiceItem {
   publisher   String  @default("")
   isbn        String  @default("")
   hsnCode     String  @default("4901")
+  gstRate     Float   @default(0)
   qty         Int
   unitPrice   Decimal @db.Decimal(10, 2)
   discountPct Float   @default(0)

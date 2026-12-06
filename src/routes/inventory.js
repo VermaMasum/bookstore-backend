@@ -9,10 +9,24 @@ const upload = multer({ storage: multer.memoryStorage() });
 router.get('/', async (req, res, next) => {
   try {
     const inventory = await prisma.inventory.findMany({
-      include: { book: { include: { publisher: true } } },
-      orderBy: { book: { title: 'asc' } },
+      include: {
+        book: { include: { publisher: true } },
+      },
+      orderBy: { id: 'desc' },
     });
-    res.json({ success: true, data: inventory });
+    // Attach the per-company breakdown. Unassigned = total - sum of company stock.
+    const stocks = await prisma.companyStock.findMany({
+      where: { quantity: { gt: 0 } },
+      include: { company: { select: { id: true, name: true } } },
+    });
+    const byBook = {};
+    for (const s of stocks) (byBook[s.bookId] ||= []).push({ companyId: s.companyId, companyName: s.company.name, quantity: s.quantity });
+    const data = inventory.map((i) => {
+      const companyStocks = (byBook[i.bookId] || []).sort((a, b) => b.quantity - a.quantity);
+      const assigned = companyStocks.reduce((t, c) => t + c.quantity, 0);
+      return { ...i, companyStocks, unassigned: Math.max(0, i.quantity - assigned) };
+    });
+    res.json({ success: true, data });
   } catch (err) {
     next(err);
   }
@@ -34,6 +48,47 @@ router.get('/low-stock', async (req, res, next) => {
 });
 
 // POST /api/inventory/bulk-update
+// POST /api/inventory/assign-company
+// Move UNASSIGNED stock to a company (total stock does not change).
+// body: { companyId, items?: [{ bookId, quantity }] }  — omit items to assign ALL unassigned stock
+router.post('/assign-company', async (req, res, next) => {
+  try {
+    const companyId = parseInt(req.body.companyId);
+    if (!companyId) return res.status(400).json({ success: false, message: 'Select a company' });
+    const company = await prisma.company.findUnique({ where: { id: companyId } });
+    if (!company) return res.status(404).json({ success: false, message: 'Company not found' });
+
+    const moved = await prisma.$transaction(async (tx) => {
+      const inventory = await tx.inventory.findMany();
+      const stocks = await tx.companyStock.findMany();
+      const assignedByBook = {};
+      for (const st of stocks) assignedByBook[st.bookId] = (assignedByBook[st.bookId] || 0) + st.quantity;
+      const unassignedOf = (inv) => Math.max(0, inv.quantity - (assignedByBook[inv.bookId] || 0));
+
+      const wanted = Array.isArray(req.body.items) && req.body.items.length
+        ? req.body.items.map(i => ({ bookId: parseInt(i.bookId), quantity: parseInt(i.quantity) }))
+        : inventory.map(inv => ({ bookId: inv.bookId, quantity: unassignedOf(inv) }));
+
+      let books = 0, units = 0;
+      for (const w of wanted) {
+        const inv = inventory.find(i => i.bookId === w.bookId);
+        if (!inv || !(w.quantity > 0)) continue;
+        const qty = Math.min(w.quantity, unassignedOf(inv));   // never more than what is unassigned
+        if (qty <= 0) continue;
+        await tx.companyStock.upsert({
+          where: { companyId_bookId: { companyId, bookId: w.bookId } },
+          update: { quantity: { increment: qty } },
+          create: { companyId, bookId: w.bookId, quantity: qty },
+        });
+        books += 1; units += qty;
+      }
+      return { books, units };
+    });
+
+    res.json({ success: true, message: `Assigned ${moved.units} units (${moved.books} books) to ${company.name}`, data: moved });
+  } catch (err) { next(err); }
+});
+
 router.post('/bulk-update', upload.single('file'), async (req, res, next) => {
   try {
     if (!req.file) return res.json({ success: false, message: 'No file uploaded' });

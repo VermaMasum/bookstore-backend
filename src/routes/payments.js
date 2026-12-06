@@ -1,10 +1,14 @@
 const router = require('express').Router();
 const prisma = require('../lib/prisma');
+const { netTotal } = require('../lib/orderTotals');
 
 router.get('/', async (req, res, next) => {
   try {
     const payments = await prisma.payment.findMany({
-      include: { vendorOrder: true, schoolOrder: true },
+      include: {
+        vendorOrder: { include: { company: { select: { name: true } } } },
+        schoolOrder: { include: { school: { select: { name: true } } } },
+      },
       orderBy: { paymentDate: 'desc' },
     });
     res.json({ success: true, data: payments });
@@ -54,7 +58,8 @@ router.post('/', async (req, res, next) => {
         include: { items: true, payments: true },
       });
       if (order && ['PENDING', 'PARTIAL'].includes(order.status)) {
-        const orderTotal = order.items.reduce((s, i) => s + parseFloat(i.unitPrice) * i.qtyOrdered, 0);
+        const subtotal = order.items.reduce((s, i) => s + parseFloat(i.unitPrice) * i.qtyOrdered, 0);
+        const orderTotal = netTotal(subtotal, order.discountType, order.discountValue);
         const totalPaid  = order.payments.reduce((s, p) => s + parseFloat(p.amount), 0) + parseFloat(amount);
         if (totalPaid >= orderTotal) {
           await prisma.schoolOrder.update({ where: { id: parseInt(schoolOrderId) }, data: { status: 'DELIVERED' } });

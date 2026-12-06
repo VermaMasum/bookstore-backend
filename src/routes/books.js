@@ -159,6 +159,8 @@ router.post("/", async (req, res, next) => {
       board,
       level,
       costPrice,
+      gstRate,
+      hsnCode,
     } = req.body;
     const book = await prisma.book.create({
       data: {
@@ -170,6 +172,8 @@ router.post("/", async (req, res, next) => {
         board: board || null,
         level: level || null,
         costPrice: parseFloat(costPrice),
+        gstRate: parseFloat(gstRate || 0),
+        hsnCode: hsnCode || '4901',
         inventory: { create: { quantity: 0 } },
       },
       include: { publisher: true, inventory: true },
@@ -192,6 +196,8 @@ router.put("/:id", async (req, res, next) => {
       board,
       level,
       costPrice,
+      gstRate,
+      hsnCode,
     } = req.body;
     const book = await prisma.book.update({
       where: { id: parseInt(req.params.id) },
@@ -204,6 +210,8 @@ router.put("/:id", async (req, res, next) => {
         board: board !== undefined ? board || null : undefined,
         level: level !== undefined ? level || null : undefined,
         costPrice: costPrice ? parseFloat(costPrice) : undefined,
+        gstRate: gstRate !== undefined && gstRate !== '' ? parseFloat(gstRate) : undefined,
+        hsnCode: hsnCode || undefined,
       },
       include: { publisher: true, inventory: true },
     });
