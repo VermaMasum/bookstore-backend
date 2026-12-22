@@ -252,27 +252,30 @@ model DailyReconciliation {
 }
 
 model Invoice {
-  id            Int           @id @default(autoincrement())
-  invoiceNumber String        @unique
-  orderType     OrderType
-  vendorOrderId Int?          @unique
-  schoolOrderId Int?          @unique
-  buyerName     String
-  buyerAddress  String        @default("")
-  buyerGstin    String        @default("")
-  buyerPhone    String        @default("")
-  buyerEmail    String        @default("")
-  subtotal      Decimal       @db.Decimal(10, 2)
-  discountTotal Decimal       @db.Decimal(10, 2)
-  gstRate       Float         @default(0)
-  supplyType    String        @default("INTRA")
-  taxAmount     Decimal       @db.Decimal(10, 2)
-  totalAmount   Decimal       @db.Decimal(10, 2)
-  notes         String?
-  createdAt     DateTime      @default(now())
-  vendorOrder   VendorOrder?  @relation(fields: [vendorOrderId], references: [id])
-  schoolOrder   SchoolOrder?  @relation(fields: [schoolOrderId], references: [id])
-  items         InvoiceItem[]
+  id               Int           @id @default(autoincrement())
+  invoiceNumber    String        @unique
+  orderType        OrderType
+  vendorOrderId    Int?          @unique
+  schoolOrderId    Int?          @unique
+  buyerName        String
+  buyerAddress     String        @default("")
+  buyerGstin       String        @default("")
+  buyerPhone       String        @default("")
+  buyerEmail       String        @default("")
+  subtotal         Decimal       @db.Decimal(10, 2)
+  discountTotal    Decimal       @db.Decimal(10, 2)
+  gstRate          Float         @default(0)
+  supplyType       String        @default("INTRA")
+  pricesIncludeGst Boolean       @default(false)
+  discountType     String        @default("PERCENT")
+  discountValue    Float         @default(0)
+  taxAmount        Decimal       @db.Decimal(10, 2)
+  totalAmount      Decimal       @db.Decimal(10, 2)
+  notes            String?
+  createdAt        DateTime      @default(now())
+  vendorOrder      VendorOrder?  @relation(fields: [vendorOrderId], references: [id])
+  schoolOrder      SchoolOrder?  @relation(fields: [schoolOrderId], references: [id])
+  items            InvoiceItem[]
 }
 
 model InvoiceItem {
